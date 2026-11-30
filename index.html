@@ -2,7 +2,7 @@
 <html lang="ja">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no,viewport-fit=cover">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="theme-color" content="#101010">
 <link rel="apple-touch-icon" href="IMG_3078.png">
@@ -11,21 +11,23 @@
 :root{color-scheme:dark;--bg:#101010;--panel:#1c1c1e;--accent:#ff3b70}
 *{box-sizing:border-box;-webkit-user-select:none;user-select:none;-webkit-touch-callout:none}
 html,body{margin:0;width:100%;height:100%;background:var(--bg);color:#fff;font-family:-apple-system,BlinkMacSystemFont,"Helvetica Neue",sans-serif;overscroll-behavior:none;touch-action:manipulation}
-body{height:100dvh;min-height:0;display:flex;flex-direction:column;padding:36px 12px max(env(safe-area-inset-bottom),24px);gap:8px;overflow:hidden}
+body{height:100dvh;min-height:0;display:flex;flex-direction:column;padding:calc(env(safe-area-inset-top,0px) + 12px) 12px max(env(safe-area-inset-bottom),24px);gap:8px;overflow:hidden}
 header{height:40px;min-height:40px;display:flex;align-items:center;justify-content:space-between;gap:8px;flex:none;min-width:0}
 .brandbox{min-width:0;flex:1}
 .brand{font-size:20px;font-weight:800;letter-spacing:-.5px;line-height:1.1;white-space:nowrap}
 .topbar{display:flex;align-items:center;gap:6px;flex:none;min-width:0}
 select,button,input{font:inherit;color:inherit}
-select,button{background:var(--panel);border:1px solid #333;border-radius:11px}
-select{font-size:12px;padding:8px 7px;width:clamp(112px,34vw,142px);min-width:0}
+select,button{background:var(--panel);border:1px solid #333;border-radius:10px}
+button{transition:transform .15s ease-out}
+button:active{transform:scale(.96)}
+select{font-size:11px;padding:8px 7px;width:clamp(140px,40vw,180px);min-width:0}
 .iconbtn{width:35px;height:35px;flex:none;padding:0;display:grid;place-items:center;font-size:18px;color:var(--accent)}
-.export{font-size:11px;padding:8px 9px;white-space:nowrap}
+.export{font-size:11px;padding:8px 14px;white-space:nowrap;background:#fff;color:#000;border-color:#fff;border-radius:999px;font-weight:700}
 .stage{min-height:0;flex:1;display:flex;align-items:center;justify-content:center;position:relative;overflow:hidden}
 .wrap{position:relative;flex:none}
 #preview{display:block;width:100%;height:100%;background:#222;touch-action:none;border-radius:2px}
 #sel{position:absolute;display:none;border:3px solid #ff3b70;pointer-events:none;box-sizing:border-box}
-.controls{flex:none;background:var(--panel);border:1px solid #2c2c2e;border-radius:15px;padding:9px;display:flex;flex-direction:column;gap:8px;max-width:100%}
+.controls{flex:none;background:var(--panel);border:1px solid #2c2c2e;border-radius:20px;padding:9px;display:flex;flex-direction:column;gap:8px;max-width:100%}
 .row{display:flex;align-items:center;gap:7px;min-width:0}
 .row label{font-size:11px;color:#bbb;white-space:nowrap}
 .row .grow{flex:1;min-width:30px}
@@ -56,12 +58,12 @@ input[type=color]{width:30px;height:28px;padding:0;border:0;background:none;flex
  <div class="brandbox"><div class="brand">Gridder</div></div>
  <div class="topbar">
   <select id="ratio" aria-label="キャンバス比率">
-   <option value="9:16">Story 9:16</option>
-   <option value="4:5">Instagram 4:5</option>
+   <option value="9:16">Instagram Story 9:16</option>
+   <option value="4:5">Instagram Post 4:5</option>
    <option value="1:1">Square 1:1</option>
    <option value="1.91:1">Wide 1.91:1</option>
-   <option value="16:9">X 16:9</option>
-   <option value="3:4">X 3:4</option>
+   <option value="16:9">X Landscape 16:9</option>
+   <option value="3:4">X Portrait 3:4</option>
   </select>
   <button class="iconbtn" id="saveTemplate" title="テンプレート保存">▣</button>
   <button class="export" id="export">写真に保存</button>
@@ -241,7 +243,7 @@ function updateSel(){
  sel.style.left=(r.x/CW*100)+'%';
  sel.style.top=(r.y/CH*100)+'%';
  sel.style.width=(r.w/CW*100)+'%';
- sel.style.height=(r.h/CH*100)+'%';
+ sel.style.height=(r.h/CW*100)+'%';
 }
 
 function draw(){
