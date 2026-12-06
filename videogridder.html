@@ -80,7 +80,7 @@ const cv=$('preview'),ctx=cv.getContext('2d');
 const GAP=6;
 let CW=1080,CH=1920,n=2,sel=0,pending=0,playing=false,exporting=false,seeking=false,moved=false;
 let ac=null,dest=null,lastFile=null,lastUrl=null;
-function mkVideo(){const v=document.createElement('video');v.playsInline=true;v.setAttribute('playsinline','');v.preload='auto';v.className='hv';document.body.appendChild(v);return v;}
+function mkVideo(){const v=document.createElement('video');v.playsInline=true;v.setAttribute('playsinline','');v.preload='auto';v.muted=true;v.className='hv';document.body.appendChild(v);return v;}
 const cells=[0,1,2].map(()=>({v:mkVideo(),url:null,has:false,scale:1,ox:0,oy:0,audio:true,g:null,m:null}));
 const active=()=>cells.slice(0,n).filter(c=>c.has);
 const total=()=>Math.max(0,...active().map(c=>c.v.duration||0));
@@ -154,7 +154,9 @@ $('file').onchange=e=>{
  const f=e.target.files[0];e.target.value='';if(!f)return;
  const i=pending,c=cells[i],v=c.v;
  if(c.url)URL.revokeObjectURL(c.url);
- c.url=URL.createObjectURL(f);c.has=false;
+ c.url=URL.createObjectURL(f);c.has=false;c.buf=null;
+ initAudio();
+ if(ac)f.arrayBuffer().then(b=>ac.decodeAudioData(b)).then(buf=>{c.buf=buf;}).catch(()=>{c.buf=null;});
  v.onloadeddata=()=>{c.has=true;c.scale=1;c.ox=c.oy=0;sel=i;v.currentTime=0.01;applyAudio();$('msg').textContent=`コマ${i+1}：${v.videoWidth}×${v.videoHeight} / ${fmt(v.duration)}秒`;};
  v.onerror=()=>{$('msg').textContent='この動画は読み込めませんでした';};
  v.src=c.url;v.load();
@@ -169,7 +171,7 @@ $('layouts').addEventListener('click',e=>{
 });
 
 // ---- 再生 ----
-function pauseAll(){playing=false;cells.forEach(c=>c.v.pause());}
+function pauseAll(){playing=false;stopAudio();cells.forEach(c=>c.v.pause());}
 function seekTo(v,t){
  return new Promise(res=>{
   if(Math.abs(v.currentTime-t)<0.02){res();return;}
@@ -184,7 +186,8 @@ async function playAll(){
  const a=active();if(!a.length)return;
  if(cur()>=total()-0.05)await seekAll(0);
  playing=true;
- a.forEach(c=>{if(!c.v.ended)c.v.play().catch(()=>{});});
+ await Promise.all(a.map(c=>c.v.ended?0:c.v.play().catch(()=>{})));
+ if(playing)startAudio();
 }
 $('play').onclick=()=>{playing?pauseAll():playAll();};
 $('seek').oninput=e=>{
@@ -193,31 +196,40 @@ $('seek').oninput=e=>{
   const d=c.v.duration||0;c.v.currentTime=Math.min(t,d);
   if(playing&&c.v.paused&&t<d)c.v.play().catch(()=>{});
  });
+ if(playing)startAudio();
 };
 $('seek').onchange=()=>{seeking=false;};
 
-// ---- 音声：各videoをMediaElementSourceで1系統にし、録音用/モニター用のGainで制御 ----
-function ensureAudio(){
- if(!ac){
-  try{
-   ac=new(window.AudioContext||window.webkitAudioContext)();
-   dest=ac.createMediaStreamDestination();
-   cells.forEach(c=>{
-    const s=ac.createMediaElementSource(c.v);
-    c.g=ac.createGain();c.m=ac.createGain();
-    s.connect(c.g);c.g.connect(dest);
-    s.connect(c.m);c.m.connect(ac.destination);
-   });
-  }catch(err){ac=null;}
- }
- if(ac&&ac.state!=='running')ac.resume();
+// ---- 音声：映像はmuted、音は動画ファイルをデコードしてWebAudioで鳴らす（iOSの同時再生制限を回避） ----
+function initAudio(){
+ if(ac)return;
+ try{
+  ac=new(window.AudioContext||window.webkitAudioContext)();
+  dest=ac.createMediaStreamDestination();
+  cells.forEach(c=>{
+   c.g=ac.createGain();c.m=ac.createGain();
+   c.g.connect(dest);c.m.connect(ac.destination);
+  });
+ }catch(err){ac=null;}
 }
+function ensureAudio(){initAudio();if(ac&&ac.state!=='running')ac.resume();}
 function applyAudio(){
  if(!ac)return;
  cells.forEach((c,i)=>{
   const on=c.audio&&i<n&&c.has;
   c.g.gain.value=on?1:0;
   c.m.gain.value=(on&&!exporting)?1:0;
+ });
+}
+function stopAudio(){cells.forEach(c=>{try{c.node&&c.node.stop();}catch{}c.node=null;});}
+function startAudio(){
+ if(!ac)return;stopAudio();
+ cells.slice(0,n).forEach(c=>{
+  if(!c.has||!c.buf)return;
+  const off=Math.min(c.v.currentTime||0,c.buf.duration);
+  if(off>=c.buf.duration-0.01)return;
+  const nd=ac.createBufferSource();nd.buffer=c.buf;
+  nd.connect(c.g);nd.connect(c.m);nd.start(0,off);c.node=nd;
  });
 }
 $('audio').onclick=()=>{const c=cells[sel];if(!c)return;c.audio=!c.audio;applyAudio();};
@@ -278,6 +290,7 @@ $('export').onclick=async()=>{
   rec.start(1000);
   playing=true;
   await Promise.all(active().map(c=>c.v.play().catch(()=>{})));
+  startAudio();
   await new Promise(res=>{
    const t0=Date.now();
    const id=setInterval(()=>{
