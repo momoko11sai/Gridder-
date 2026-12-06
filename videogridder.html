@@ -1,0 +1,279 @@
+<!doctype html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no,viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<title>Gridder Video</title>
+<style>
+:root{color-scheme:dark;--bg:#101010;--panel:#1c1c1e;--accent:#ff3b70}
+*{box-sizing:border-box;-webkit-user-select:none;user-select:none;-webkit-touch-callout:none}
+html,body{margin:0;width:100%;height:100%;background:var(--bg);color:#fff;font-family:-apple-system,BlinkMacSystemFont,"Helvetica Neue",sans-serif;overscroll-behavior:none;touch-action:manipulation}
+body{height:100dvh;display:flex;flex-direction:column;padding:calc(env(safe-area-inset-top,0px) + 28px) 12px max(env(safe-area-inset-bottom),24px);gap:8px;overflow:hidden}
+header{height:40px;display:flex;align-items:center;justify-content:space-between;gap:8px;flex:none}
+.brand{font-size:20px;font-weight:800;letter-spacing:-.5px;white-space:nowrap}
+.topbar{display:flex;align-items:center;gap:6px;min-width:0}
+select,button,input{font:inherit;color:inherit}
+select,button{background:var(--panel);border:1px solid #333;border-radius:10px}
+button{transition:transform .15s ease-out}
+button:active{transform:scale(.96)}
+select{font-size:11px;padding:8px 7px;width:clamp(120px,38vw,170px);min-width:0}
+.export{font-size:11px;padding:8px 14px;white-space:nowrap;background:#fff;color:#000;border-color:#fff;border-radius:999px;font-weight:700}
+.export:disabled{opacity:.5}
+.stage{min-height:0;flex:1;display:flex;align-items:center;justify-content:center;overflow:hidden}
+.wrap{position:relative;flex:none}
+#preview{display:block;width:100%;height:100%;background:#222;touch-action:none}
+.controls{flex:none;background:var(--panel);border:1px solid #2c2c2e;border-radius:20px;padding:9px;display:flex;flex-direction:column;gap:8px}
+.row{display:flex;align-items:center;gap:7px}
+.row label,.row .t{font-size:11px;color:#bbb;white-space:nowrap;font-variant-numeric:tabular-nums}
+.row .grow{flex:1;min-width:30px}
+input[type=range]{width:100%;accent-color:var(--accent)}
+.tools{display:flex;gap:6px;overflow-x:auto;scrollbar-width:none}
+.tools button{white-space:nowrap;font-size:11px;padding:8px 10px;flex:none}
+.tools button.on{border-color:var(--accent);background:#3a1d29}
+#bar{height:4px;background:#333;border-radius:2px;overflow:hidden;display:none}
+#bar i{display:block;height:100%;width:0;background:var(--accent)}
+#msg{font-size:11px;color:#bbb;min-height:14px}
+#file{display:none}
+#vid{position:fixed;left:0;top:0;width:2px;height:2px;opacity:.01;pointer-events:none}
+</style>
+</head>
+<body>
+<header>
+ <div class="brand">Gridder Video</div>
+ <div class="topbar">
+  <select id="size" aria-label="サイズ">
+   <option value="1080x1920">YouTube縦 1080×1920</option>
+   <option value="1920x1080">YouTube横 1920×1080</option>
+   <option value="1080x1920r">Instagramリール 1080×1920</option>
+  </select>
+  <button class="export" id="export">動画を書き出す</button>
+ </div>
+</header>
+
+<main class="stage" id="stage">
+ <div class="wrap" id="wrap"><canvas id="preview" width="1080" height="1920"></canvas></div>
+</main>
+
+<section class="controls">
+ <div id="bar"><i></i></div>
+ <div id="msg">コマをタップして動画を選んでください</div>
+ <div class="row">
+  <button id="play" style="width:44px;padding:8px 0">▶</button>
+  <div class="grow"><input id="seek" type="range" min="0" max="1000" value="0"></div>
+  <span class="t" id="time">0.0 / 0.0</span>
+ </div>
+ <div class="tools">
+  <button id="pick">＋ 動画を選ぶ</button>
+  <button id="audio" class="on">音声 ON</button>
+  <button id="reset">位置リセット</button>
+  <button id="save" class="on" style="display:none">💾 保存する</button>
+ </div>
+</section>
+
+<input id="file" type="file" accept="video/*">
+<video id="vid" playsinline webkit-playsinline preload="auto"></video>
+
+<script>
+(()=>{
+const $=id=>document.getElementById(id);
+const cv=$('preview'),ctx=cv.getContext('2d'),v=$('vid');
+let CW=1080,CH=1920,url=null,scale=1,ox=0,oy=0,sel=false,audioOn=true,exporting=false,seeking=false;
+let ac=null,recGain=null,monGain=null,dest=null;
+
+function setSize(val){
+ const [w,h]=val.replace('r','').split('x').map(Number);
+ CW=w;CH=h;cv.width=CW;cv.height=CH;fit();
+}
+function fit(){
+ const s=$('stage'),ar=CW/CH;
+ let w=s.clientWidth,h=w/ar;
+ if(h>s.clientHeight){h=s.clientHeight;w=h*ar;}
+ $('wrap').style.width=Math.max(1,w)+'px';$('wrap').style.height=Math.max(1,h)+'px';
+}
+function clamp(){
+ if(!v.videoWidth)return;
+ const s=Math.max(CW/v.videoWidth,CH/v.videoHeight)*scale;
+ const mx=Math.max(0,(v.videoWidth*s-CW)/2/CW),my=Math.max(0,(v.videoHeight*s-CH)/2/CH);
+ ox=Math.max(-mx,Math.min(mx,ox));oy=Math.max(-my,Math.min(my,oy));
+}
+function render(x,w,h,preview){
+ x.fillStyle='#000';x.fillRect(0,0,w,h);
+ if(v.videoWidth){
+  clamp();
+  const s=Math.max(w/v.videoWidth,h/v.videoHeight)*scale,dw=v.videoWidth*s,dh=v.videoHeight*s;
+  x.drawImage(v,w/2+ox*w-dw/2,h/2+oy*h-dh/2,dw,dh);
+ }else if(preview){
+  x.fillStyle='#29292b';x.fillRect(0,0,w,h);
+  x.fillStyle='#777';x.font='bold 60px sans-serif';x.textAlign='center';x.textBaseline='middle';x.fillText('+',w/2,h/2);
+ }
+ if(preview&&sel){ // 選択枠はcanvasに直接描く（Gridder方式）
+  const lw=Math.max(6,Math.round(w*.008));
+  x.strokeStyle='#ff3b70';x.lineWidth=lw;x.strokeRect(lw/2,lw/2,w-lw,h-lw);
+ }
+}
+function fmt(t){return (t||0).toFixed(1)}
+function loop(){
+ render(ctx,CW,CH,!exporting);
+ const d=v.duration||0;
+ if(d&&!seeking)$('seek').value=Math.round(v.currentTime/d*1000);
+ $('time').textContent=fmt(v.currentTime)+' / '+fmt(d);
+ $('play').textContent=v.paused?'▶':'❚❚';
+ requestAnimationFrame(loop);
+}
+
+// ---- 動画読み込み ----
+function pick(){$('file').click();}
+$('pick').onclick=pick;
+$('file').onchange=e=>{
+ const f=e.target.files[0];if(!f)return;
+ if(url)URL.revokeObjectURL(url);
+ url=URL.createObjectURL(f);
+ v.src=url;v.load();
+ v.onloadeddata=()=>{scale=1;ox=oy=0;sel=true;v.currentTime=0.01;$('msg').textContent=`読み込み完了 ${v.videoWidth}×${v.videoHeight} / ${fmt(v.duration)}秒`;};
+ v.onerror=()=>{$('msg').textContent='この動画は読み込めませんでした';};
+ e.target.value='';
+};
+
+// ---- 再生・シーク ----
+$('play').onclick=()=>{ensureAudio();if(!v.duration)return;v.paused?v.play():v.pause();};
+$('seek').oninput=e=>{seeking=true;if(v.duration)v.currentTime=e.target.value/1000*v.duration;};
+$('seek').onchange=()=>{seeking=false;};
+
+// ---- 音声（MediaElementSource経由で1系統にして二重再生を防ぐ） ----
+function ensureAudio(){
+ if(!ac){
+  try{
+   ac=new (window.AudioContext||window.webkitAudioContext)();
+   const src=ac.createMediaElementSource(v);
+   recGain=ac.createGain();monGain=ac.createGain();dest=ac.createMediaStreamDestination();
+   src.connect(recGain);recGain.connect(dest);   // 録音用
+   src.connect(monGain);monGain.connect(ac.destination); // プレビュー用
+   applyAudio();
+  }catch(err){ac=null;}
+ }
+ if(ac&&ac.state!=='running')ac.resume();
+}
+function applyAudio(){
+ if(!ac)return;
+ recGain.gain.value=audioOn?1:0;
+ monGain.gain.value=(audioOn&&!exporting)?1:0;
+}
+$('audio').onclick=()=>{
+ audioOn=!audioOn;
+ $('audio').textContent='音声 '+(audioOn?'ON':'OFF');
+ $('audio').classList.toggle('on',audioOn);
+ applyAudio();
+};
+$('reset').onclick=()=>{scale=1;ox=oy=0;};
+let lastFile=null,lastUrl=null;
+// 共有はユーザーのタップ直後でないと拒否されるため、書き出し完了後に別ボタンで実行する
+$('save').onclick=async()=>{
+ if(!lastFile)return;
+ const inFrame=window.top!==window.self;
+ const can=!!(navigator.share&&navigator.canShare&&navigator.canShare({files:[lastFile]}));
+ $('msg').textContent=`共有を試行 share:${can} iframe:${inFrame}`;
+ try{
+  if(can){
+   await navigator.share({files:[lastFile],title:'Gridder Video'});
+   $('msg').textContent='共有シートを閉じました';
+   return;
+  }
+ }catch(err){
+  if(err.name==='AbortError')return;
+  $('msg').textContent=`共有失敗 ${err.name} iframe:${inFrame}`;
+ }
+ // フォールバック：結果プレーヤーを表示（長押し/共有ボタンで保存）
+ let p=$('result');
+ if(!p){p=document.createElement('video');p.id='result';p.controls=true;p.playsInline=true;p.style.cssText='width:100%;max-height:30vh;border-radius:10px;background:#000';$('msg').after(p);}
+ p.src=lastUrl;
+ const a=document.createElement('a');a.href=lastUrl;a.download=lastFile.name;a.click();
+};
+
+// ---- タッチ（タップで選択／ドラッグ／ピンチ） ----
+const ptrs=new Map();let gest=null,moved=false;
+const dist=(a,b)=>Math.hypot(a.x-b.x,a.y-b.y);
+function pos(e){const b=cv.getBoundingClientRect();return{x:(e.clientX-b.left)/b.width*CW,y:(e.clientY-b.top)/b.height*CH};}
+cv.addEventListener('pointerdown',e=>{
+ const p=pos(e);ptrs.set(e.pointerId,p);try{cv.setPointerCapture(e.pointerId);}catch{}
+ if(ptrs.size===1){moved=false;sel=true;gest={t:'pan',x:p.x,y:p.y,ox,oy};}
+ else if(ptrs.size===2){const[a,b]=[...ptrs.values()];gest={t:'pinch',d:Math.max(1,dist(a,b)),s:scale};moved=true;}
+});
+cv.addEventListener('pointermove',e=>{
+ if(!ptrs.has(e.pointerId)||!gest)return;
+ const p=pos(e);ptrs.set(e.pointerId,p);
+ if(gest.t==='pan'&&ptrs.size===1){
+  if(!moved&&Math.hypot(p.x-gest.x,p.y-gest.y)<8)return;
+  moved=true;ox=gest.ox+(p.x-gest.x)/CW;oy=gest.oy+(p.y-gest.y)/CH;clamp();
+ }else if(gest.t==='pinch'&&ptrs.size>=2){
+  const[a,b]=[...ptrs.values()];scale=Math.max(1,Math.min(8,gest.s*dist(a,b)/gest.d));clamp();
+ }
+});
+function endPtr(e){
+ ptrs.delete(e.pointerId);
+ if(ptrs.size===1){const p=[...ptrs.values()][0];gest={t:'pan',x:p.x,y:p.y,ox,oy};moved=true;}
+ else if(ptrs.size===0)gest=null;
+}
+cv.addEventListener('pointerup',endPtr);
+cv.addEventListener('pointercancel',endPtr);
+cv.addEventListener('click',()=>{if(!moved&&!v.videoWidth)pick();});
+$('stage').addEventListener('pointerdown',e=>{if(e.target===$('stage')||e.target===$('wrap'))sel=false;});
+
+$('size').onchange=e=>setSize(e.target.value);
+
+// ---- 書き出し（実時間録画） ----
+function pickMime(){
+ const c=['video/mp4;codecs=avc1.42E01E,mp4a.40.2','video/mp4;codecs=avc1','video/mp4'];
+ for(const m of c)if(window.MediaRecorder&&MediaRecorder.isTypeSupported(m))return m;
+ return '';
+}
+const wait=(el,ev)=>new Promise(r=>el.addEventListener(ev,r,{once:true}));
+$('export').onclick=async()=>{
+ if(!v.duration){$('msg').textContent='先に動画を選んでください';return;}
+ const btn=$('export');btn.disabled=true;exporting=true;
+ const bar=$('bar');bar.style.display='block';
+ try{
+  ensureAudio();applyAudio();
+  v.pause();v.currentTime=0;await wait(v,'seeked');
+  const stream=cv.captureStream(30);
+  if(dest&&audioOn)dest.stream.getAudioTracks().forEach(t=>stream.addTrack(t));
+  const mime=pickMime();
+  const rec=new MediaRecorder(stream,mime?{mimeType:mime,videoBitsPerSecond:8e6}:{videoBitsPerSecond:8e6});
+  const chunks=[];
+  rec.ondataavailable=e=>{if(e.data&&e.data.size)chunks.push(e.data);};
+  const stopped=new Promise(r=>rec.onstop=r);
+  const timer=setInterval(()=>{
+   const p=v.currentTime/v.duration;
+   bar.firstChild.style.width=(p*100)+'%';
+   $('msg').textContent=`書き出し中… ${Math.round(p*100)}%（画面を閉じないでください）`;
+  },200);
+  rec.start(1000);
+  await v.play();
+  await wait(v,'ended');
+  await new Promise(r=>setTimeout(r,300));
+  rec.stop();await stopped;clearInterval(timer);
+  const type=rec.mimeType||mime||'video/mp4';
+  const blob=new Blob(chunks,{type});
+  const ext=type.includes('mp4')?'mp4':'webm';
+  const file=new File([blob],'GridderVideo.'+ext,{type});
+  if(lastUrl)URL.revokeObjectURL(lastUrl);
+  lastFile=file;lastUrl=URL.createObjectURL(blob);
+  $('msg').textContent=`完了：${ext} / ${(blob.size/1048576).toFixed(1)}MB　→「保存する」を押してください`;
+  $('save').style.display='';
+  $('save').scrollIntoView({block:'nearest',inline:'center'});
+ }catch(err){
+  if(err.name!=='AbortError')$('msg').textContent='書き出しに失敗しました：'+(err.message||err.name);
+ }finally{
+  exporting=false;applyAudio();btn.disabled=false;bar.style.display='none';
+ }
+};
+
+document.addEventListener('contextmenu',e=>e.preventDefault());
+window.addEventListener('resize',fit);
+if(window.ResizeObserver)new ResizeObserver(fit).observe($('stage'));
+setSize('1080x1920');
+requestAnimationFrame(loop);
+})();
+</script>
+</body>
+</html>
