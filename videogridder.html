@@ -72,7 +72,7 @@ input[type=range]{width:100%;accent-color:var(--accent)}
   <button id="save" class="on" style="display:none">💾 保存する</button>
  </div>
 </section>
-<input id="file" type="file" accept="video/*">
+<input id="file" type="file" accept="video/*" multiple>
 <script>
 (()=>{
 const $=id=>document.getElementById(id);
@@ -150,9 +150,8 @@ function loop(){
 // ---- 動画読み込み ----
 function openPicker(i){pending=i;$('file').click();}
 $('pick').onclick=()=>openPicker(sel>=0&&sel<n?sel:Math.max(0,cells.slice(0,n).findIndex(c=>!c.has)));
-$('file').onchange=e=>{
- const f=e.target.files[0];e.target.value='';if(!f)return;
- const i=pending,c=cells[i],v=c.v;
+function loadInto(i,f){
+ const c=cells[i],v=c.v;
  if(c.url)URL.revokeObjectURL(c.url);
  c.url=URL.createObjectURL(f);c.has=false;c.buf=null;
  initAudio();
@@ -160,14 +159,27 @@ $('file').onchange=e=>{
  v.onloadeddata=()=>{c.has=true;c.scale=1;c.ox=c.oy=0;sel=i;v.currentTime=0.01;applyAudio();$('msg').textContent=`コマ${i+1}：${v.videoWidth}×${v.videoHeight} / ${fmt(v.duration)}秒`;};
  v.onerror=()=>{$('msg').textContent='この動画は読み込めませんでした';};
  v.src=c.url;v.load();
+}
+function setN(k){
+ pauseAll();n=k;
+ document.querySelectorAll('#layouts button').forEach(x=>x.classList.toggle('on',+x.dataset.n===k));
+ if(sel>=n)sel=n-1;applyAudio();
+}
+$('file').onchange=e=>{
+ const files=[...e.target.files].slice(0,3);e.target.value='';
+ if(!files.length)return;
+ pauseAll();
+ const start=Math.min(pending,2);
+ const need=Math.min(3,start+files.length);
+ if(need>n)setN(need);   // 選んだ本数に合わせて分割数を増やす
+ files.forEach((f,k)=>{if(start+k<3)loadInto(start+k,f);});
+ if(files.length>1)$('msg').textContent=`${Math.min(files.length,3-start)}本を読み込み中…`;
 };
 
 // ---- レイアウト ----
 $('layouts').addEventListener('click',e=>{
  const b=e.target.closest('button[data-n]');if(!b)return;
- pauseAll();n=+b.dataset.n;
- document.querySelectorAll('#layouts button').forEach(x=>x.classList.toggle('on',x===b));
- if(sel>=n)sel=n-1;applyAudio();
+ setN(+b.dataset.n);
 });
 
 // ---- 再生 ----
