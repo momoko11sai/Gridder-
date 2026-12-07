@@ -32,6 +32,10 @@ select{font-size:11px;padding:8px 7px;width:clamp(120px,38vw,170px);min-width:0}
 input[type=range]{width:100%;accent-color:var(--accent)}
 .tools{display:flex;flex-wrap:wrap;gap:6px}
 .fixed{flex:none;background:var(--panel);border:1px solid #2c2c2e;border-radius:16px;padding:8px;display:flex;flex-direction:column;gap:6px}
+@keyframes pulse{0%,100%{transform:scale(1)}50%{transform:scale(1.06)}}
+#save.ready{background:var(--accent);border-color:var(--accent);color:#fff;font-weight:800;animation:pulse 1.1s infinite;box-shadow:0 0 14px rgba(255,59,112,.6)}
+#mk,#mkc{border-color:#ffd60a;color:#ffd60a}
+.tight button{padding:8px 6px}
 #toast{white-space:pre-line;position:fixed;left:50%;top:42%;transform:translate(-50%,-50%);background:rgba(40,40,44,.96);border:1px solid var(--accent);border-radius:16px;padding:16px 22px;font-size:14px;font-weight:700;text-align:center;max-width:80vw;opacity:0;pointer-events:none;transition:opacity .25s;z-index:10}
 #toast.show{opacity:1}
 .tools button{white-space:nowrap;font-size:11px;padding:8px 10px;flex:none}
@@ -71,16 +75,14 @@ input[type=range]{width:100%;accent-color:var(--accent)}
  <div class="tools" id="layouts">
   <button data-n="2" class="on" id="l2">上下2分割</button>
   <button data-n="3" id="l3">上下3分割</button>
-  <button id="pick">＋ 動画（複数可）</button>
+  <button id="pick">＋ 動画</button>
   <button id="audio" class="on">音声 ON</button>
-  <button id="save" class="on" style="display:none">💾 保存する</button>
+  <button id="save" style="display:none">💾 保存する</button>
  </div>
 </section>
 <section class="controls">
  <div id="edit"></div>
  <div class="tools">
-  <button id="mk">◆ マーカー</button>
-  <button id="mkc">◆ 消去</button>
   <button id="sync" class="on">瞬間合わせ</button>
   <button id="loop">ループ OFF</button>
   <button id="reset">位置リセット</button>
@@ -113,9 +115,12 @@ const fmt=t=>(t||0).toFixed(1);
 let toastT=0;
 function toast(t,ms=2800){const e=$('toast');e.textContent=t;e.classList.add('show');clearTimeout(toastT);toastT=setTimeout(()=>e.classList.remove('show'),ms);}
 
+function setRes(){const k=exporting?1:.5;cv.width=Math.round(CW*k);cv.height=Math.round(CH*k);}
+let beeped=false;
+function beep(){if(!ac)return;try{const o=ac.createOscillator(),g=ac.createGain();g.gain.value=.08;o.frequency.value=880;o.connect(g);g.connect(ac.destination);o.start();o.stop(ac.currentTime+.12);}catch{}}
 function setSize(val){
  const[w,h]=val.replace('r','').split('x').map(Number);
- CW=w;CH=h;cv.width=CW;cv.height=CH;
+ CW=w;CH=h;setRes();
  const p=CH>=CW;
  $('l2').textContent=p?'上下2分割':'左右2分割';
  $('l3').textContent=p?'上下3分割':'左右3分割';
@@ -174,8 +179,8 @@ function tick(){
  active().forEach(c=>{
   const w=want(c,T),v=c.v;
   if(playing&&inRange(c,T)){
-   if(v.paused){c.lt=w;v.currentTime=w;v.play().catch(()=>{});}
-   else if(Math.abs(v.currentTime-w)>.25){c.lt=w;v.currentTime=w;}
+   if(v.paused){if(Math.abs(v.currentTime-w)>.1){c.lt=w;v.currentTime=w;}v.play().catch(()=>{});}
+   else if(Math.abs(v.currentTime-w)>.4){c.lt=w;v.currentTime=w;}
   }else{
    if(!v.paused)v.pause();
    if(Math.abs(c.lt-w)>.008){c.lt=w;v.currentTime=w;}
@@ -196,27 +201,31 @@ function drawTL(){
  }
  x.fillStyle='#fff';x.fillRect(T/tt*W-1,0,2,H);
 }
+let fc=0;
 function loop(){
  tick();
+ const k=cv.width/CW;ctx.setTransform(k,0,0,k,0,0);
  render(ctx,!exporting);
- const d=total();
- if(d&&!seeking)$('seek').value=Math.round(T/d*1000);
- $('time').textContent=fmt(T)+' / '+fmt(d);
- $('play').textContent=playing?'❚❚':'▶';
- if(sel!==uiSel){uiSel=sel;refreshUI();}
- drawTL();updateLocal();
- const c=cells[sel];
- $('audio').textContent=c?('音声 '+(c.audio?'ON':'OFF')):'音声';
- $('audio').classList.toggle('on',!!c&&c.audio);
+ if((fc++&3)===0){
+  const d=total();
+  if(d&&!seeking)$('seek').value=Math.round(T/d*1000);
+  $('time').textContent=fmt(T)+' / '+fmt(d);
+  $('play').textContent=playing?'❚❚':'▶';
+  if(sel!==uiSel){uiSel=sel;refreshUI();}
+  drawTL();updateLocal();
+  const c=cells[sel];
+  $('audio').textContent=c?('音声 '+(c.audio?'ON':'OFF')):'音声';
+  $('audio').classList.toggle('on',!!c&&c.audio);
+ }
  requestAnimationFrame(loop);
 }
 
 // ---- 編集UI（開始・終了・遅れ） ----
-const FIELDS=[['tin','開始',0],['tout','終了',1],['off','遅れ',0]];
+const FIELDS=[['tout','終了',1]];
 let lrd=false;
 $('edit').innerHTML=`<div class="row" style="margin-bottom:6px"><span class="t" style="width:30px">位置</span><div class="grow"><input type="range" id="lr" min="0" max="1" step="0.01" value="0"></div><span class="t" id="lv" style="width:44px;text-align:right">0.00</span></div>
-<div class="tools" style="margin-bottom:8px"><button data-s="-0.1">−0.1s</button><button data-s="-0.0333">◀ 1コマ</button><button data-s="0.0333">1コマ ▶</button><button data-s="0.1">＋0.1s</button><button id="setin">開始=ここ</button><button id="setout">終了=ここ</button></div>`+
-FIELDS.map(([k,l,sl])=>`<div class="row" style="margin-bottom:6px"><span class="t" style="width:30px">${l}</span><div class="grow">${sl?`<input type="range" id="r_${k}" min="0" max="1" step="0.1" value="0">`:''}</div><button class="sb" data-k="${k}" data-d="-0.1">−</button><button class="sb" data-k="${k}" data-d="0.1">＋</button><span class="t" id="v_${k}" style="width:38px;text-align:right">0.0</span></div>`).join('');
+<div class="tools tight" style="margin-bottom:8px"><button data-s="-0.1">−0.1</button><button data-s="-0.0333">◀コマ</button><button data-s="0.0333">コマ▶</button><button data-s="0.1">＋0.1</button><button id="mk">◆打つ</button><button id="mkc">◆消す</button></div>`+
+FIELDS.map(([k,l,sl])=>`<div class="row" style="margin-bottom:8px"><span class="t" style="width:30px">${l}</span><div class="grow">${sl?`<input type="range" id="r_${k}" min="0" max="1" step="0.1" value="0">`:''}</div><button class="sb" data-k="${k}" data-d="-0.1">−</button><button class="sb" data-k="${k}" data-d="0.1">＋</button><span class="t" id="v_${k}" style="width:38px;text-align:right">0.0</span></div>`).join('');
 function refreshUI(){
  const c=cells[sel],ok=!!(c&&c.has);
  FIELDS.forEach(([k])=>{
@@ -318,11 +327,16 @@ $('layouts').addEventListener('click',e=>{
 function stopPlay(){playing=false;stopAudio();}
 const pauseAll=stopPlay;
 function playAll(){
- ensureAudio();applyAudio();
  if(!active().length)return;
- if(T>=total()-.05)T=0;
- base=performance.now()-T*1000;playing=true;
- ensureAudio().then(()=>{if(playing)startAudio();});
+ T=0;base=performance.now();playing=true;applyAudio();
+ const first=!beeped&&!exporting;
+ Promise.race([ensureAudio(),new Promise(r=>setTimeout(r,400))]).then(()=>{
+  if(!playing)return;
+  startAudio();
+  if(exporting)return;
+  if(first&&ac){beeped=true;beep();}
+  $('msg').textContent='音声:'+(ac?ac.state:'なし')+' 取込:'+cells.slice(0,n).map(c=>c.has?(c.buf?c.buf.duration.toFixed(1)+'秒':(c.dec?'処理中':'失敗')):'-').join(' / ');
+ });
 }
 $('play').onclick=()=>{playing?stopPlay():playAll();};
 $('seek').oninput=e=>{seeking=true;setT(e.target.value/1000*total());};
@@ -331,6 +345,7 @@ $('seek').onchange=()=>{seeking=false;};
 // ---- 音声：映像はmuted、音は動画ファイルをデコードしてWebAudioで鳴らす（iOSの同時再生制限を回避） ----
 function initAudio(){
  if(ac)return;
+ try{if(navigator.audioSession)navigator.audioSession.type='playback';}catch{}
  try{
   ac=new(window.AudioContext||window.webkitAudioContext)();
   dest=ac.createMediaStreamDestination();
@@ -418,7 +433,7 @@ function pickMime(){
 }
 $('export').onclick=async()=>{
  if(!active().length){$('msg').textContent='先に動画を選んでください';return;}
- const btn=$('export'),bar=$('bar');btn.disabled=true;exporting=true;bar.style.display='block';
+ const btn=$('export'),bar=$('bar');btn.disabled=true;exporting=true;setRes();$('save').style.display='none';$('save').classList.remove('ready');bar.style.display='block';
  try{
   stopPlay();ensureAudio();applyAudio();
   T=0;
@@ -452,11 +467,11 @@ $('export').onclick=async()=>{
   if(lastUrl)URL.revokeObjectURL(lastUrl);
   lastFile=new File([blob],'GridderVideo.'+ext,{type});lastUrl=URL.createObjectURL(blob);
   $('msg').textContent=`完了：${ext} / ${(blob.size/1048576).toFixed(1)}MB →「保存する」を押してください`;
-  $('save').style.display='';$('save').textContent='💾 保存する';toast('書き出し完了\n「保存する」を押してください');
+  $('save').style.display='';$('save').textContent='💾 保存する';$('save').classList.add('ready');toast('書き出し完了\n「保存する」を押してください');
  }catch(err){
   if(err.name!=='AbortError')$('msg').textContent='書き出しに失敗しました：'+(err.message||err.name);
  }finally{
-  exporting=false;applyAudio();btn.disabled=false;bar.style.display='none';
+  exporting=false;setRes();applyAudio();btn.disabled=false;bar.style.display='none';
  }
 };
 // 共有はタップ直後でないと拒否されるため、完了後に別ボタンで実行
@@ -466,7 +481,7 @@ $('save').onclick=async()=>{
   if(navigator.canShare&&navigator.share&&navigator.canShare({files:[lastFile]})){
    await navigator.share({files:[lastFile],title:'Gridder Video'});
    $('msg').textContent='✅ 保存しました（共有シートを完了）';
-   $('save').textContent='✅ 保存済み';
+   $('save').textContent='✅ 保存済み';$('save').classList.remove('ready');
    toast('✅ 保存しました');
   }else{window.open(lastUrl,'_blank');$('msg').textContent='新規タブで開きました（長押しで保存）';}
  }catch(err){
