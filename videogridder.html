@@ -496,6 +496,86 @@ cv.addEventListener('click',e=>{if(moved)return;const i=hit(pos(e));if(i>=0&&!ce
 $('stage').addEventListener('pointerdown',e=>{if(e.target===$('stage')||e.target===$('wrap'))sel=-1;});
 $('size').onchange=e=>setSize(e.target.value);
 
+// ---- MP4補正：SafariのMediaRecorderが最後のフレームのdurationをマイナスで書く不具合の対策 ----
+// 録画停止時に最終フレームの duration が -10ms のようにマイナスになると、MP4では符号なし32ビット
+// として 42億超の値に化け、ファイル全体の長さが約83日と記録されてカクカクになる（実例あり）。
+// 書き出し完了後に Blob を解析し、1秒を超えるフレーム長を直前の正常な値に書き換える。
+async function fixMp4Durations(blob){
+  const buf=await blob.arrayBuffer();
+  const d=new DataView(buf);
+  const u32=p=>d.getUint32(p);
+  const fcc=p=>String.fromCharCode(d.getUint8(p),d.getUint8(p+1),d.getUint8(p+2),d.getUint8(p+3));
+  function walk(start,end,cb){
+    let p=start;
+    while(p+8<=end){
+      let size=u32(p),hdr=8;
+      if(size===1){size=Number(d.getBigUint64(p+8));hdr=16;}
+      else if(size===0){size=end-p;}
+      if(size<hdr)break;
+      cb(fcc(p+4),p+hdr,Math.min(end,p+size));
+      p+=size;
+    }
+  }
+  // 1) moov から映像トラックの ID と timescale を取得
+  let videoTrack=0,timescale=600;
+  walk(0,buf.byteLength,(t,s,e)=>{
+    if(t!=='moov')return;
+    walk(s,e,(t2,s2,e2)=>{
+      if(t2!=='trak')return;
+      let id=0,ts=0,isVideo=false;
+      walk(s2,e2,(t3,s3,e3)=>{
+        if(t3==='tkhd'){const v=d.getUint8(s3);id=u32(s3+(v===1?20:12));}
+        if(t3==='mdia')walk(s3,e3,(t4,s4,e4)=>{
+          if(t4==='mdhd'){const v=d.getUint8(s4);ts=u32(s4+(v===1?20:12));}
+          if(t4==='hdlr'&&fcc(s4+8)==='vide')isVideo=true;
+        });
+      });
+      if(isVideo&&id){videoTrack=id;if(ts)timescale=ts;}
+    });
+  });
+  if(!videoTrack)return{blob,fixed:0};
+  const limit=timescale; // 1秒を超えるフレーム長は異常
+  const fallback=Math.max(1,Math.round(timescale/30));
+  let fixed=0,prev=fallback;
+  // 2) 各 moof の映像トラックの trun を検査・補正
+  walk(0,buf.byteLength,(t,s,e)=>{
+    if(t!=='moof')return;
+    walk(s,e,(t2,s2,e2)=>{
+      if(t2!=='traf')return;
+      let track=0,defDur=0;
+      walk(s2,e2,(t3,s3,e3)=>{
+        if(t3==='tfhd'){
+          const flags=(d.getUint8(s3+1)<<16)|(d.getUint8(s3+2)<<8)|d.getUint8(s3+3);
+          track=u32(s3+4);
+          let off=s3+8;
+          if(flags&0x1)off+=8;
+          if(flags&0x2)off+=4;
+          if(flags&0x8){defDur=u32(off);if(track===videoTrack&&defDur>limit){d.setUint32(off,prev);fixed++;defDur=prev;}off+=4;}
+        }
+        if(t3==='trun'&&track===videoTrack){
+          const flags=(d.getUint8(s3+1)<<16)|(d.getUint8(s3+2)<<8)|d.getUint8(s3+3);
+          const cnt=u32(s3+4);
+          let off=s3+8;
+          if(flags&0x1)off+=4;
+          if(flags&0x4)off+=4;
+          let esz=0;
+          if(flags&0x100)esz+=4;
+          if(flags&0x200)esz+=4;
+          if(flags&0x400)esz+=4;
+          if(flags&0x800)esz+=4;
+          if(!(flags&0x100)){if(defDur>0&&defDur<=limit)prev=defDur;return;}
+          for(let i=0;i<cnt;i++){
+            const p=off+i*esz,v=u32(p);
+            if(v>limit){d.setUint32(p,prev);fixed++;}
+            else if(v>=timescale/60)prev=v; // 極端に短い値（断片境界の1など）は基準にしない
+          }
+        }
+      });
+    });
+  });
+  return{blob:fixed?new Blob([buf],{type:blob.type}):blob,fixed};
+}
+
 // ---- 書き出し（実時間録画） ----
 function pickMime(){
  for(const m of['video/mp4;codecs=avc1.42E01E,mp4a.40.2','video/mp4;codecs=avc1','video/mp4'])
@@ -535,9 +615,12 @@ $('export').onclick=async()=>{
   rec.stop();await stopped;stopPlay();
   const type=rec.mimeType||mime||'video/mp4',ext=type.includes('mp4')?'mp4':'webm';
   const blob=new Blob(chunks,{type});
+  // SafariのMediaRecorder不具合対策：異常なフレーム長があれば補正してから保存に回す
+  let outBlob=blob,fixedN=0;
+  try{const r=await fixMp4Durations(blob);outBlob=r.blob;fixedN=r.fixed;}catch(e){}
   if(lastUrl)URL.revokeObjectURL(lastUrl);
-  lastFile=new File([blob],'GridderVideo.'+ext,{type});lastUrl=URL.createObjectURL(blob);
-  $('msg').textContent=`完了：${ext} / ${(blob.size/1048576).toFixed(1)}MB →「保存する」を押してください`;
+  lastFile=new File([outBlob],'GridderVideo.'+ext,{type});lastUrl=URL.createObjectURL(outBlob);
+  $('msg').textContent=`完了：${ext} / ${(outBlob.size/1048576).toFixed(1)}MB${fixedN?`（フレームの長さを${fixedN}か所補正）`:''} →「保存する」を押してください`;
   $('save').style.display='';$('save').textContent='💾 保存する';$('save').classList.add('ready');toast('書き出し完了\n「保存する」を押してください');
  }catch(err){
   if(err.name!=='AbortError')$('msg').textContent='書き出しに失敗しました：'+(err.message||err.name);
