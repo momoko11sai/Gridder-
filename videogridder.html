@@ -22,7 +22,7 @@ button:active{transform:scale(.96)}
 select{font-size:11px;padding:8px 7px;width:clamp(120px,38vw,170px);min-width:0}
 .export{font-size:11px;padding:8px 14px;white-space:nowrap;background:#fff;color:#000;border-color:#fff;border-radius:999px;font-weight:700}
 .export:disabled{opacity:.5}
-.stage{flex:none;height:44dvh;min-height:0;display:flex;align-items:center;justify-content:center;overflow:hidden}
+.stage{flex:none;height:38dvh;min-height:0;display:flex;align-items:center;justify-content:center;overflow:hidden}
 .wrap{position:relative;flex:none}
 #preview{display:block;width:100%;height:100%;background:#222;touch-action:none}
 .controls{flex:1;min-height:0;overflow-y:auto;background:var(--panel);border:1px solid #2c2c2e;border-radius:20px;padding:9px;display:flex;flex-direction:column;gap:8px}
@@ -30,7 +30,10 @@ select{font-size:11px;padding:8px 7px;width:clamp(120px,38vw,170px);min-width:0}
 .row .t{font-size:11px;color:#bbb;white-space:nowrap;font-variant-numeric:tabular-nums}
 .row .grow{flex:1;min-width:30px}
 input[type=range]{width:100%;accent-color:var(--accent)}
-.tools{display:flex;gap:6px;overflow-x:auto;scrollbar-width:none}
+.tools{display:flex;flex-wrap:wrap;gap:6px}
+.fixed{flex:none;background:var(--panel);border:1px solid #2c2c2e;border-radius:16px;padding:8px;display:flex;flex-direction:column;gap:6px}
+#toast{white-space:pre-line;position:fixed;left:50%;top:42%;transform:translate(-50%,-50%);background:rgba(40,40,44,.96);border:1px solid var(--accent);border-radius:16px;padding:16px 22px;font-size:14px;font-weight:700;text-align:center;max-width:80vw;opacity:0;pointer-events:none;transition:opacity .25s;z-index:10}
+#toast.show{opacity:1}
 .tools button{white-space:nowrap;font-size:11px;padding:8px 10px;flex:none}
 .tools button.on{border-color:var(--accent);background:#3a1d29}
 #bar{height:4px;background:#333;border-radius:2px;overflow:hidden;display:none}
@@ -56,7 +59,7 @@ input[type=range]{width:100%;accent-color:var(--accent)}
  </div>
 </header>
 <main class="stage" id="stage"><div class="wrap" id="wrap"><canvas id="preview" width="1080" height="1920"></canvas></div></main>
-<section class="controls">
+<section class="fixed">
  <div id="bar"><i></i></div>
  <div id="msg">コマをタップして動画を選んでください</div>
  <div class="row">
@@ -65,25 +68,26 @@ input[type=range]{width:100%;accent-color:var(--accent)}
   <span class="t" id="time">0.0 / 0.0</span>
  </div>
  <canvas id="tl" width="600" height="30"></canvas>
+ <div class="tools" id="layouts">
+  <button data-n="2" class="on" id="l2">上下2分割</button>
+  <button data-n="3" id="l3">上下3分割</button>
+  <button id="pick">＋ 動画（複数可）</button>
+  <button id="audio" class="on">音声 ON</button>
+  <button id="save" class="on" style="display:none">💾 保存する</button>
+ </div>
+</section>
+<section class="controls">
  <div id="edit"></div>
  <div class="tools">
   <button id="mk">◆ マーカー</button>
   <button id="mkc">◆ 消去</button>
   <button id="sync" class="on">瞬間合わせ</button>
   <button id="loop">ループ OFF</button>
+  <button id="reset">位置リセット</button>
   <span class="t" style="align-self:center;white-space:nowrap">尺</span><input id="dur" type="number" min="0" step="0.1" placeholder="自動">
  </div>
- <div class="tools" id="layouts">
-  <button data-n="2" class="on" id="l2">上下2分割</button>
-  <button data-n="3" id="l3">上下3分割</button>
- </div>
- <div class="tools">
-  <button id="pick">＋ 動画を選ぶ</button>
-  <button id="audio" class="on">音声 ON</button>
-  <button id="reset">位置リセット</button>
-  <button id="save" class="on" style="display:none">💾 保存する</button>
- </div>
 </section>
+<div id="toast"></div>
 <input id="file" type="file" accept="video/*" multiple>
 <script>
 (()=>{
@@ -106,6 +110,8 @@ function want(c,t){
 }
 const inRange=(c,t)=>t>=c.off&&(loopOn||t<c.off+len(c));
 const fmt=t=>(t||0).toFixed(1);
+let toastT=0;
+function toast(t,ms=2800){const e=$('toast');e.textContent=t;e.classList.add('show');clearTimeout(toastT);toastT=setTimeout(()=>e.classList.remove('show'),ms);}
 
 function setSize(val){
  const[w,h]=val.replace('r','').split('x').map(Number);
@@ -446,7 +452,7 @@ $('export').onclick=async()=>{
   if(lastUrl)URL.revokeObjectURL(lastUrl);
   lastFile=new File([blob],'GridderVideo.'+ext,{type});lastUrl=URL.createObjectURL(blob);
   $('msg').textContent=`完了：${ext} / ${(blob.size/1048576).toFixed(1)}MB →「保存する」を押してください`;
-  $('save').style.display='';$('save').scrollIntoView({block:'nearest',inline:'center'});
+  $('save').style.display='';$('save').textContent='💾 保存する';toast('書き出し完了\n「保存する」を押してください');
  }catch(err){
   if(err.name!=='AbortError')$('msg').textContent='書き出しに失敗しました：'+(err.message||err.name);
  }finally{
@@ -457,10 +463,15 @@ $('export').onclick=async()=>{
 $('save').onclick=async()=>{
  if(!lastFile)return;
  try{
-  if(navigator.canShare&&navigator.share&&navigator.canShare({files:[lastFile]}))await navigator.share({files:[lastFile],title:'Gridder Video'});
-  else window.open(lastUrl,'_blank');
+  if(navigator.canShare&&navigator.share&&navigator.canShare({files:[lastFile]})){
+   await navigator.share({files:[lastFile],title:'Gridder Video'});
+   $('msg').textContent='✅ 保存しました（共有シートを完了）';
+   $('save').textContent='✅ 保存済み';
+   toast('✅ 保存しました');
+  }else{window.open(lastUrl,'_blank');$('msg').textContent='新規タブで開きました（長押しで保存）';}
  }catch(err){
   if(err.name!=='AbortError'){$('msg').textContent='共有できないため新規タブで開きます（長押しで保存）';window.open(lastUrl,'_blank');}
+  else $('msg').textContent='保存はキャンセルされました（まだ保存されていません）';
  }
 };
 
