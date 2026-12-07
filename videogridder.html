@@ -115,7 +115,7 @@ let toastT=0;
 function toast(t,ms=2800){const e=$('toast');e.textContent=t;e.classList.add('show');clearTimeout(toastT);toastT=setTimeout(()=>e.classList.remove('show'),ms);}
 
 function setRes(){const k=exporting?1:.5;cv.width=Math.round(CW*k);cv.height=Math.round(CH*k);}
-let beeped=false;
+let beeped=true;
 function beep(){if(!ac)return;try{const o=ac.createOscillator(),g=ac.createGain();g.gain.value=.08;o.frequency.value=880;o.connect(g);g.connect(ac.destination);o.start();o.stop(ac.currentTime+.12);}catch{}}
 function setSize(val){
  const[w,h]=val.replace('r','').split('x').map(Number);
