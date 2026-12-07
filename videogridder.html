@@ -83,7 +83,6 @@ input[type=range]{width:100%;accent-color:var(--accent)}
 <section class="controls">
  <div id="edit"></div>
  <div class="tools">
-  <button id="sync" class="on">瞬間合わせ</button>
   <button id="loop">ループ OFF</button>
   <button id="reset">位置リセット</button>
   <span class="t" style="align-self:center;white-space:nowrap">尺</span><input id="dur" type="number" min="0" step="0.1" placeholder="自動">
@@ -224,7 +223,8 @@ function loop(){
 const FIELDS=[['tout','終了',1]];
 let lrd=false;
 $('edit').innerHTML=`<div class="row" style="margin-bottom:6px"><span class="t" style="width:30px">位置</span><div class="grow"><input type="range" id="lr" min="0" max="1" step="0.01" value="0"></div><span class="t" id="lv" style="width:44px;text-align:right">0.00</span></div>
-<div class="tools tight" style="margin-bottom:8px"><button data-s="-0.1">−0.1</button><button data-s="-0.0333">◀コマ</button><button data-s="0.0333">コマ▶</button><button data-s="0.1">＋0.1</button><button id="mk">◆打つ</button><button id="mkc">◆消す</button></div>`+
+<div class="tools tight" style="margin-bottom:6px"><button data-s="-0.1">◀◀ 0.1秒</button><button data-s="-0.0333">◀ 1コマ</button><button data-s="0.0333">1コマ ▶</button><button data-s="0.1">0.1秒 ▶▶</button></div>
+<div class="tools" style="margin-bottom:10px"><button id="mk">◆ マーク</button><button id="sync" class="on">⚡ Sync</button><button id="mkc">◆ 消す</button></div></div>`+
 FIELDS.map(([k,l,sl])=>`<div class="row" style="margin-bottom:8px"><span class="t" style="width:30px">${l}</span><div class="grow">${sl?`<input type="range" id="r_${k}" min="0" max="1" step="0.1" value="0">`:''}</div><button class="sb" data-k="${k}" data-d="-0.1">−</button><button class="sb" data-k="${k}" data-d="0.1">＋</button><span class="t" id="v_${k}" style="width:38px;text-align:right">0.0</span></div>`).join('');
 function refreshUI(){
  const c=cells[sel],ok=!!(c&&c.has);
@@ -290,13 +290,84 @@ $('dur').onchange=e=>{manual=Math.max(0,parseFloat(e.target.value)||0);};
 // ---- 動画読み込み ----
 function openPicker(i){pending=i;$('file').click();}
 $('pick').onclick=()=>openPicker(sel>=0&&sel<n?sel:Math.max(0,cells.slice(0,n).findIndex(c=>!c.has)));
+const u32=(d,p)=>d.getUint32(p),fcc=(d,p)=>String.fromCharCode(d.getUint8(p),d.getUint8(p+1),d.getUint8(p+2),d.getUint8(p+3));
+function kids(d,s,e){const r=[];let p=s;while(p+8<=e){let sz=u32(d,p),t=fcc(d,p+4),h=8;if(sz===1){sz=Number(d.getBigUint64(p+8));h=16;}else if(sz===0)sz=e-p;if(sz<h)break;r.push({t,s:p+h,e:Math.min(e,p+sz)});p+=sz;}return r;}
+const kid=(d,b,t)=>kids(d,b.s,b.e).find(x=>x.t===t);
+function findASC(d,p,e){
+ while(p<e){
+  const tag=d.getUint8(p++);let l=0,b;
+  do{b=d.getUint8(p++);l=(l<<7)|(b&127);}while(b&128&&p<e);
+  if(tag===3){const fl=d.getUint8(p+2);let q=p+3;if(fl&0x80)q+=2;if(fl&0x40)q+=1+d.getUint8(q);if(fl&0x20)q+=2;return findASC(d,q,p+l);}
+  if(tag===4)return findASC(d,p+13,p+l);
+  if(tag===5)return [d.getUint8(p),d.getUint8(p+1)];
+  p+=l;
+ }
+ return null;
+}
+async function extractAAC(file){
+ let p=0,moov=null;
+ while(p<file.size){
+  const h=new DataView(await file.slice(p,p+16).arrayBuffer());
+  let sz=u32(h,0),t=fcc(h,4),hd=8;
+  if(sz===1){sz=Number(h.getBigUint64(8));hd=16;}else if(sz===0)sz=file.size-p;
+  if(sz<8)break;
+  if(t==='moov'){moov={off:p+hd,len:sz-hd};break;}
+  p+=sz;
+ }
+ if(!moov)throw new Error('moovなし');
+ const d=new DataView(await file.slice(moov.off,moov.off+moov.len).arrayBuffer());
+ let stbl=null;
+ for(const trak of kids(d,0,moov.len).filter(x=>x.t==='trak')){
+  const mdia=kid(d,trak,'mdia');if(!mdia)continue;
+  const hdlr=kid(d,mdia,'hdlr');if(!hdlr||fcc(d,hdlr.s+8)!=='soun')continue;
+  const minf=kid(d,mdia,'minf');stbl=minf&&kid(d,minf,'stbl');break;
+ }
+ if(!stbl)throw new Error('音声トラックなし');
+ const stsd=kid(d,stbl,'stsd'),es=stsd.s+8,ee=es+u32(d,es);
+ let asc=null;
+ for(let q=es;q+8<ee;q++)if(fcc(d,q)==='esds'){asc=findASC(d,q+8,ee);break;}
+ if(!asc)throw new Error('AAC設定なし('+fcc(d,es+4)+')');
+ const obj=asc[0]>>3,sfi=((asc[0]&7)<<1)|(asc[1]>>7),ch=(asc[1]>>3)&15;
+ const stsz=kid(d,stbl,'stsz'),cnt=u32(d,stsz.s+8),fixed=u32(d,stsz.s+4);
+ const sizes=new Array(cnt);for(let i=0;i<cnt;i++)sizes[i]=fixed||u32(d,stsz.s+12+i*4);
+ const stsc=kid(d,stbl,'stsc'),ne=u32(d,stsc.s+4),sc=[];
+ for(let i=0;i<ne;i++)sc.push([u32(d,stsc.s+8+i*12),u32(d,stsc.s+12+i*12)]);
+ let offs=[];const co=kid(d,stbl,'stco'),c64=kid(d,stbl,'co64');
+ if(co){const n=u32(d,co.s+4);for(let i=0;i<n;i++)offs.push(u32(d,co.s+8+i*4));}
+ else if(c64){const n=u32(d,c64.s+4);for(let i=0;i<n;i++)offs.push(Number(d.getBigUint64(c64.s+8+i*8)));}
+ else throw new Error('チャンク情報なし');
+ const spc=new Array(offs.length);
+ for(let i=0;i<sc.length;i++){const from=sc[i][0]-1,to=i+1<sc.length?sc[i+1][0]-1:offs.length;for(let c=from;c<to;c++)spc[c]=sc[i][1];}
+ const out=new Uint8Array(sizes.reduce((a,b)=>a+b,0)+7*cnt);
+ let w=0,si=0;
+ for(let c=0;c<offs.length&&si<cnt;c++){
+  const k=Math.min(spc[c],cnt-si);let sum=0;for(let j=0;j<k;j++)sum+=sizes[si+j];
+  const buf=new Uint8Array(await file.slice(offs[c],offs[c]+sum).arrayBuffer());
+  let o=0;
+  for(let j=0;j<k;j++){
+   const sz=sizes[si+j],fl=sz+7;
+   out[w]=0xFF;out[w+1]=0xF1;out[w+2]=(((obj-1)&3)<<6)|(sfi<<2)|(ch>>2);
+   out[w+3]=((ch&3)<<6)|(fl>>11);out[w+4]=(fl>>3)&255;out[w+5]=((fl&7)<<5)|0x1F;out[w+6]=0xFC;
+   out.set(buf.subarray(o,o+sz),w+7);w+=fl;o+=sz;
+  }
+  si+=k;
+ }
+ return out.buffer;
+}
+async function decodeFile(f){
+ try{return await ac.decodeAudioData(await extractAAC(f));}
+ catch(e1){
+  try{return await ac.decodeAudioData(await f.arrayBuffer());}
+  catch(e2){throw new Error((e1&&e1.message||e1)+' / '+(e2&&e2.name||e2));}
+ }
+}
 function loadInto(i,f){
  const c=cells[i],v=c.v;
  if(c.url)URL.revokeObjectURL(c.url);
  c.url=URL.createObjectURL(f);c.has=false;c.buf=null;
  initAudio();
  c.dec=!!ac;
- if(ac)f.arrayBuffer().then(b=>ac.decodeAudioData(b)).then(buf=>{c.buf=buf;c.dec=false;}).catch(err=>{c.buf=null;c.dec=false;$('msg').textContent=`コマ${i+1}の音声を取り込めませんでした（${(err&&err.name)||'error'}）`;});
+ if(ac)decodeFile(f).then(buf=>{c.buf=buf;c.dec=false;}).catch(err=>{c.buf=null;c.dec=false;$('msg').textContent=`コマ${i+1}の音声を取り込めませんでした：${(err&&err.message)||'error'}`;});
  v.onloadeddata=()=>{c.has=true;c.scale=1;c.ox=c.oy=0;c.tin=0;c.tout=v.duration;c.off=0;c.mk=null;c.lt=-1;sel=i;uiSel=-2;applyAudio();$('msg').textContent=`コマ${i+1}：${v.videoWidth}×${v.videoHeight} / ${fmt(v.duration)}秒`;};
  v.onerror=()=>{$('msg').textContent='この動画は読み込めませんでした';};
  v.src=c.url;v.load();
